@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>去暗水印引擎 · 云端 GPU 控制台</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --ink-2: #475569;
+    --ink-3: #64748b;
+    --line: #e2e8f0;
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --accent: #0f766e;
+    --accent-soft: #e6f4f2;
+    --warn: #b45309;
+    --warn-soft: #fef3c7;
+    --bad: #b42318;
+    --bad-soft: #fee2e2;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .hidden { display: none !important; }
+
+  /* 令牌登录门禁 */
+  #gate-view {
+    min-height: 100vh; display: grid; place-items: center; padding: 20px;
+  }
+  .gate-card {
+    width: min(440px, 100%); background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; padding: 28px 26px; box-shadow: 0 8px 28px rgba(15, 23, 42, .06);
+  }
+  .gate-card h1 { font-size: 19px; font-weight: 700; margin: 0 0 6px; }
+  .gate-card p { color: var(--ink-2); font-size: 13px; margin: 0 0 18px; }
+  .gate-card label { display: block; font-size: 12px; color: var(--ink-3); margin-bottom: 6px; font-weight: 500; }
+  .gate-card input {
+    width: 100%; font: inherit; font-size: 13.5px; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 8px; outline: none; background: #fff; color: var(--ink);
+  }
+  .gate-card input:focus { border-color: var(--accent); }
+  .gate-card details { margin-top: 12px; font-size: 12.5px; color: var(--ink-2); }
+  .gate-card summary { cursor: pointer; user-select: none; color: var(--ink-3); }
+  .gate-card details .inner { margin-top: 8px; }
+  .gate-card button[type="submit"] {
+    margin-top: 14px; width: 100%; font: inherit; font-size: 13.5px; font-weight: 600;
+    padding: 10px 14px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; cursor: pointer;
+  }
+  .gate-card button[type="submit"]:disabled { opacity: .6; cursor: wait; }
+  #gate-msg { margin-top: 10px; font-size: 12.5px; color: var(--bad); min-height: 18px; }
+
+  /* 主控制台 */
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 28px 20px 88px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  .brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  h1 { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; margin: 0; }
+  .sub { color: var(--ink-3); font-size: 13px; }
+  .hdr-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; color: var(--ink-2);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: inline-block; flex-shrink: 0; }
+  .dot.warm { background: var(--warn); }
+  .dot.offline { background: var(--bad); }
+
+  /* 参数栏 */
+  .controls {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px;
+  }
+  .field label { display: block; font-size: 11.5px; color: var(--ink-3); margin-bottom: 4px; font-weight: 500; }
+  select, input[type="number"] {
+    width: 100%; font: inherit; font-size: 13px; padding: 7px 10px;
+    border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink);
+  }
+  .seg { display: flex; gap: 6px; }
+  .seg button {
+    flex: 1; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink-2); font: inherit; font-size: 12.5px; cursor: pointer;
+  }
+  .seg button.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .check-wrap { display: flex; align-items: center; gap: 8px; padding-top: 22px; font-size: 13px; color: var(--ink-2); cursor: pointer; }
+  .check-wrap input { width: 16px; height: 16px; accent-color: var(--accent); }
+
+  /* 上传区 */
+  #drop {
+    border: 1.5px dashed #cbd5e1; border-radius: 14px; background: var(--card);
+    padding: 32px 20px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  #drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  #drop .big { font-size: 15.5px; font-weight: 600; }
+  #drop .small { color: var(--ink-3); font-size: 12.5px; margin-top: 4px; }
+  #file { display: none; }
+
+  /* 批量工具栏 */
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; margin: 20px 0 12px;
+  }
+  .stats { font-size: 13px; color: var(--ink-3); }
+  .btn-group { display: flex; gap: 8px; flex-wrap: wrap; }
+  button.btn {
+    font: inherit; font-size: 12.5px; padding: 7px 13px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--line); background: #fff; color: var(--ink); font-weight: 500;
+  }
+  button.btn:hover:not(:disabled) { border-color: #94a3b8; }
+  button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.btn.danger { color: var(--bad); }
+  button.btn.danger:hover:not(:disabled) { background: var(--bad-soft); border-color: #fca5a5; }
+
+  /* 任务卡片 */
+  #list { display: flex; flex-direction: column; gap: 12px; }
+  .job { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .job.err { border-color: #fca5a5; }
+  .row1 { display: flex; align-items: center; gap: 8px; }
+  .name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .badge { font-size: 11px; color: var(--ink-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; white-space: nowrap; }
+  .chip { font-size: 11.5px; padding: 2px 9px; border-radius: 999px; background: #f1f5f9; color: var(--ink-2); white-space: nowrap; font-weight: 500; }
+  .chip.run { background: var(--accent-soft); color: var(--accent); }
+  .chip.done { background: var(--accent); color: #fff; }
+  .chip.err { background: var(--bad-soft); color: var(--bad); }
+  .meta { color: var(--ink-3); font-size: 12.5px; margin-top: 4px; }
+  .bar { height: 5px; background: #e2e8f0; border-radius: 4px; margin-top: 8px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s ease; }
+
+  .report { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .mbox { background: #f8fafc; border-radius: 8px; padding: 8px 10px; }
+  .mbox .k { font-size: 11px; color: var(--ink-3); }
+  .mbox .v { font-size: 16px; font-weight: 650; color: var(--ink); }
+  .v.ok { color: var(--accent); }
+  .v.warn { color: var(--warn); }
+  .v.bad { color: var(--bad); }
+  .verdict { font-size: 12.5px; color: var(--ink-2); background: #f8fafc; padding: 8px 10px; border-radius: 8px; margin-top: 6px; }
+  .preview-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 10px; }
+  .pbox { background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .pbox .plabel { font-size: 11px; color: var(--ink-3); margin-bottom: 6px; }
+  .pbox img { display: block; width: 100%; max-height: 220px; object-fit: contain; border-radius: 6px; background: #fff; }
+  .acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .empty { color: var(--ink-3); font-size: 13px; text-align: center; padding: 36px 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+</style>
+</head>
+<body>
+
+<section id="gate-view">
+  <div class="gate-card">
+    <h1>云端去暗水印控制台</h1>
+    <p>请输入管理员配置的 <code>WM_TOKEN</code> 以连接阿里云 Serverless GPU 算力。</p>
+    <form id="gate-form">
+      <label for="gate-token">访问令牌（WM_TOKEN）</label>
+      <input id="gate-token" type="password" placeholder="输入 WM_TOKEN" autocomplete="current-password" spellcheck="false" />
+      <details>
+        <summary>高级：API 网关地址（已预设阿里云 FC 3.0）</summary>
+        <div class="inner">
+          <label for="gate-api">后端服务地址</label>
+          <input id="gate-api" type="url" value="https://wm-engine-gpu-dqxqfjslzb.cn-hangzhou.fcapp.run" spellcheck="false" />
+        </div>
+      </details>
+      <button id="gate-submit" type="submit">验证并进入控制台</button>
+    </form>
+    <div id="gate-msg"></div>
+  </div>
+</section>
+
+<div id="console-view" class="wrap hidden">
+  <header>
+    <div class="brand">
+      <h1>去暗水印引擎</h1>
+      <span class="sub">云端 Web · Serverless GPU（阿里云 FC 3.0）</span>
+    </div>
+    <div class="hdr-right">
+      <div class="status-pill" id="sys-status">
+        <i class="dot warm" id="sys-dot"></i>
+        <span id="sys-text">正在唤醒云端 GPU（首次冷启动约 30–50s）…</span>
+      </div>
+      <button type="button" class="btn" id="btn-health">刷新状态</button>
+      <button type="button" class="btn" id="btn-logout">切换令牌</button>
+    </div>
+  </header>
+
+  <section class="controls">
+    <div class="field">
+      <label for="tier-select">处理模式与引擎</label>
+      <select id="tier-select">
+        <option value="l3" selected>L3 扩散再生（抗神经水印 · 图片推荐）</option>
+        <option value="l2">L2 潜空间再生（3D VAE 高保真）</option>
+        <option value="l1">L1 传统增强（极速 · 元数据/DCT）</option>
+        <option value="meta">仅清除容器元数据（无损像素）</option>
+        <option value="scan_only">仅取证检测（不修改素材）</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>去水印强度</label>
+      <div class="seg" id="strength-seg">
+        <button type="button" data-s="1">1 轻</button>
+        <button type="button" data-s="2" class="active">2 均衡</button>
+        <button type="button" data-s="3">3 强</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="crf-input">视频 CRF（留空=自动）</label>
+      <input id="crf-input" type="number" min="14" max="34" placeholder="如 20（画质优先）" />
+    </div>
+    <label class="check-wrap">
+      <input type="checkbox" id="guard-chk" checked />
+      <span>A 类防毁片门禁（超阈自动降档）</span>
+    </label>
+  </section>
+
+  <div id="drop">
+    <div class="big">拖拽图片或视频到这里，或点击选择文件</div>
+    <div class="small" id="limit-hint">支持批量串行提交到云端 GPU · PNG / JPG / WebP / MP4 / MOV 等</div>
+  </div>
+  <input type="file" id="file" multiple accept="image/*,video/*" />
+
+  <div class="toolbar">
+    <div class="stats" id="stats">共 0 个任务</div>
+    <div class="btn-group">
+      <button type="button" class="btn primary" id="btn-zip" disabled>打包下载全部已完成 (ZIP)</button>
+      <button type="button" class="btn danger" id="btn-clear" disabled>清空已完成</button>
+    </div>
+  </div>
+
+  <div id="list"><div class="empty">还没有任务。拖入图片或视频开始清洗。</div></div>
+</div>
+
+<script>
+const DEFAULT_API = 'https://wm-engine-gpu-dqxqfjslzb.cn-hangzhou.fcapp.run';
+const LS_TOKEN = 'wm_cloud_token';
+const LS_API = 'wm_cloud_api';
+
+const $ = (s, r = document) => r.querySelector(s);
+const gateView = $('#gate-view');
+const consoleView = $('#console-view');
+const gateForm = $('#gate-form');
+const gateTokenInput = $('#gate-token');
+const gateApiInput = $('#gate-api');
+const gateSubmit = $('#gate-submit');
+const gateMsg = $('#gate-msg');
+
+const listEl = $('#list');
+const dropEl = $('#drop');
+const fileInput = $('#file');
+const btnZip = $('#btn-zip');
+const btnClear = $('#btn-clear');
+const btnHealth = $('#btn-health');
+const btnLogout = $('#btn-logout');
+const statsEl = $('#stats');
+
+let currentStrength = 2;
+let jobs = [];
+let queueBusy = false;
+let seq = 0;
+
+const STATUS_MAP = {
+  queued:     { label: '排队中', cls: 'run' },
+  uploading:  { label: '上传中', cls: 'run' },
+  processing: { label: '云端 GPU 处理中', cls: 'run' },
+  done:       { label: '完成', cls: 'done' },
+  error:      { label: '失败', cls: 'err' },
+};
+
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fmtBytes(n) {
+  if (!n && n !== 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let val = Number(n), idx = 0;
+  while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
+  return val.toFixed(val < 10 && idx > 0 ? 1 : 0) + ' ' + units[idx];
+}
+
+function getApiBase() {
+  return (localStorage.getItem(LS_API) || DEFAULT_API).replace(/\/+$/, '');
+}
+
+function getToken() {
+  return localStorage.getItem(LS_TOKEN) || '';
+}
+
+function classifyKind(name, mime) {
+  if ((mime || '').startsWith('video/')) return 'video';
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  if (['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v'].includes(ext)) return 'video';
+  return 'image';
+}
+
+function parseContentDispositionName(hdr, fallback) {
+  if (!hdr) return fallback;
+  const star = hdr.match(/filename\*=UTF-8''([^;]+)/i);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim()); } catch {}
+  }
+  const plain = hdr.match(/filename="?([^";]+)"?/i);
+  return plain ? plain[1].trim() : fallback;
+}
+
+function defaultCleanName(name) {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return name + '_clean';
+  return name.slice(0, dot) + '_clean' + name.slice(dot);
+}
+
+function revokeJobUrls(j) {
+  if (j.origUrl) { URL.revokeObjectURL(j.origUrl); j.origUrl = null; }
+  if (j.outUrl) { URL.revokeObjectURL(j.outUrl); j.outUrl = null; }
+}
+
+function showGate(msg = '') {
+  gateApiInput.value = getApiBase();
+  gateMsg.textContent = msg;
+  consoleView.classList.add('hidden');
+  gateView.classList.remove('hidden');
+}
+
+function showConsole() {
+  gateView.classList.add('hidden');
+  consoleView.classList.remove('hidden');
+  refreshHealth();
+}
+
+async function refreshHealth() {
+  const dot = $('#sys-dot');
+  const text = $('#sys-text');
+  dot.className = 'dot warm';
+  text.textContent = '正在唤醒云端 GPU（首次冷启动约 30–50s）…';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 180000);
+  try {
+    const r = await fetch(getApiBase() + '/healthz', { signal: ctrl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const h = await r.json();
+    dot.className = 'dot';
+    const devLabel = h.device === 'cuda' ? '云端 GPU · CUDA 就绪' : h.device === 'mps' ? 'GPU · Apple MPS' : 'CPU 模式';
+    text.textContent = `${devLabel} · 并发 ${h.workers} · 上限 ${h.max_file_mb} MB`;
+    $('#limit-hint').textContent = `支持批量串行处理 · 单文件上限 ${h.max_file_mb} MB · PNG / JPG / WebP / MP4 / MOV`;
+  } catch (err) {
+    dot.className = 'dot offline';
+    text.textContent = err.name === 'AbortError' ? '云端连接超时，点刷新重试' : '云端服务暂不可达';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+gateForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  const token = gateTokenInput.value.trim();
+  const api = (gateApiInput.value.trim() || DEFAULT_API).replace(/\/+$/, '');
+  if (!token) { gateMsg.textContent = '请先输入 WM_TOKEN'; return; }
+
+  gateMsg.textContent = '';
+  gateSubmit.disabled = true;
+  gateSubmit.textContent = '正在验证（冷启动约需 30s）…';
+  try {
+    const r = await fetch(api + '/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    if (r.status === 401) {
+      gateMsg.textContent = '令牌不正确，请核对 WM_TOKEN';
+      return;
+    }
+    if (!r.ok) {
+      gateMsg.textContent = '验证返回异常：HTTP ' + r.status;
+      return;
+    }
+    localStorage.setItem(LS_TOKEN, token);
+    localStorage.setItem(LS_API, api);
+    gateTokenInput.value = '';
+    showConsole();
+  } catch {
+    gateMsg.textContent = '无法连接云端 API，请检查网络或网关地址';
+  } finally {
+    gateSubmit.disabled = false;
+    gateSubmit.textContent = '验证并进入控制台';
+  }
+});
+
+btnLogout.addEventListener('click', () => {
+  localStorage.removeItem(LS_TOKEN);
+  showGate();
+});
+btnHealth.addEventListener('click', refreshHealth);
+
+function renderReport(j) {
+  if (j.mode === 'scan_only' && j.scanData) {
+    const fb = j.scanData.forensics_before || {};
+    const info = j.kind === 'video'
+      ? `视频取证：${esc(fb.verdict || '—')}（corr_half=${fb.corr_half ?? '—'}, lag1=${fb.corr_lag1 ?? '—'}）`
+      : `图片取证：风险分 ${fb.risk ?? 0}，指纹 ${esc((fb.hits || []).join(', ') || '无')}`;
+    return `<div class="report"><div class="verdict">${info}</div></div>`;
+  }
+  const m = j.metrics;
+  if (!m) return '';
+  const boxes = [];
+  if (m.ssim !== '') {
+    const n = Number(m.ssim);
+    boxes.push(`<div class="mbox"><div class="k">SSIM 结构保真</div><div class="v ${n >= 0.88 ? 'ok' : n >= 0.75 ? 'warn' : 'bad'}">${esc(m.ssim)}</div></div>`);
+  }
+  if (m.lpips !== '') {
+    const n = Number(m.lpips);
+    boxes.push(`<div class="mbox"><div class="k">LPIPS 感知差异</div><div class="v ${n <= 0.14 ? 'ok' : 'bad'}">${esc(m.lpips)}</div></div>`);
+  }
+  if (m.psnr !== '') {
+    boxes.push(`<div class="mbox"><div class="k">PSNR (dB)</div><div class="v">${esc(m.psnr)}</div></div>`);
+  }
+  if (m.flicker !== '') {
+    const n = Number(m.flicker);
+    boxes.push(`<div class="mbox"><div class="k">Flicker 闪烁比</div><div class="v ${n <= 1.65 ? 'ok' : 'warn'}">${esc(m.flicker)}</div></div>`);
+  }
+  if (m.gate) {
+    const gTxt = m.gatePassed ? (m.gate === 'passed' ? 'PASS' : m.gate) : '超阈提示';
+    boxes.push(`<div class="mbox"><div class="k">A 类门禁</div><div class="v ${m.gatePassed ? 'ok' : 'warn'}">${esc(gTxt)}</div></div>`);
+  }
+
+  let verdictLine = '';
+  if (j.kind === 'image' && (m.riskBefore !== '' || m.riskAfter !== '')) {
+    verdictLine = `元数据风险：${esc(m.riskBefore || '0')} → ${esc(m.riskAfter || '0')}（${m.riskAfter === '0' ? 'EXIF/XMP/C2PA 已清空' : '请复核'}）`;
+  }
+  const previewHTML = (j.kind === 'image' && j.origUrl && j.outUrl)
+    ? `<div class="preview-row">
+         <div class="pbox"><div class="plabel">原图</div><img src="${j.origUrl}" alt="原图" /></div>
+         <div class="pbox"><div class="plabel">清洗后</div><img src="${j.outUrl}" alt="清洗后" /></div>
+       </div>`
+    : '';
+
+  return `<div class="report">
+    ${boxes.length ? `<div class="metrics-grid">${boxes.join('')}</div>` : ''}
+    ${verdictLine ? `<div class="verdict">${verdictLine}</div>` : ''}
+    ${previewHTML}
+  </div>`;
+}
+
+function buildCardHTML(j) {
+  const st = STATUS_MAP[j.status] || STATUS_MAP.queued;
+  const active = ['queued', 'uploading', 'processing'].includes(j.status);
+  const modeLabel = j.mode === 'scan_only' ? '仅检测' : `${j.tier.toUpperCase()} S${j.strength}`;
+  const sizeStr = j.outBlob ? `${fmtBytes(j.sizeBytes)} → ${fmtBytes(j.outBlob.size)}` : fmtBytes(j.sizeBytes);
+  const timeStr = j.elapsedSec != null ? ` · 已用 ${j.elapsedSec}s` : '';
+  const stageStr = active && j.stage ? ` · ${esc(j.stage)}` : '';
+  const errBox = j.error ? `<div class="verdict" style="color:var(--bad)">${esc(j.error)}</div>` : '';
+
+  return `<div class="row1">
+      <span class="name" title="${esc(j.name)}">${esc(j.name)}</span>
+      <span class="badge">${j.kind === 'video' ? '视频' : '图片'}</span>
+      <span class="badge">${esc(modeLabel)}</span>
+      <span class="chip ${st.cls}">${st.label}</span>
+    </div>
+    <div class="meta">${sizeStr}${timeStr}${stageStr}</div>
+    ${active ? `<div class="bar"><i style="width:${j.progress || 0}%"></i></div>` : ''}
+    ${errBox}
+    ${j.status === 'done' ? renderReport(j) : ''}
+    <div class="acts">
+      ${j.outUrl ? `<a class="btn primary" style="text-decoration:none;display:inline-flex;align-items:center;" href="${j.outUrl}" download="${esc(j.outName)}">下载结果</a>` : ''}
+      <button type="button" class="btn danger" data-rm="${esc(j.id)}">${active ? '取消并移除' : '移除'}</button>
+    </div>`;
+}
+
+function renderList() {
+  const doneFiles = jobs.filter(j => j.status === 'done' && j.outBlob);
+  const finCount = jobs.filter(j => j.status === 'done' || j.status === 'error').length;
+  statsEl.textContent = `共 ${jobs.length} 个任务 · 已完成 ${doneFiles.length}`;
+  btnZip.disabled = doneFiles.length === 0;
+  btnClear.disabled = finCount === 0;
+
+  if (!jobs.length) {
+    listEl.innerHTML = '<div class="empty">还没有任务。拖入图片或视频开始清洗。</div>';
+    return;
+  }
+  const emptyEl = listEl.querySelector('.empty');
+  if (emptyEl) emptyEl.remove();
+
+  const alive = new Set(jobs.map(j => j.id));
+  Array.from(listEl.children).forEach(el => {
+    if (!alive.has(el.dataset.id)) el.remove();
+  });
+
+  jobs.forEach((j, idx) => {
+    let el = listEl.querySelector(`[data-id="${j.id}"]`);
+    if (!el) {
+      el = document.createElement('div');
+      el.dataset.id = j.id;
+      listEl.insertBefore(el, listEl.children[idx] || null);
+    }
+    el.className = `job ${j.status === 'error' ? 'err' : ''}`;
+    el.innerHTML = buildCardHTML(j);
+  });
+}
+
+function updateCardMeta(j) {
+  const el = listEl.querySelector(`[data-id="${j.id}"]`);
+  if (!el) return;
+  const metaEl = el.querySelector('.meta');
+  const barEl = el.querySelector('.bar > i');
+  const chipEl = el.querySelector('.chip');
+  const st = STATUS_MAP[j.status] || STATUS_MAP.queued;
+  if (chipEl) { chipEl.className = `chip ${st.cls}`; chipEl.textContent = st.label; }
+  if (metaEl) {
+    const timeStr = j.elapsedSec != null ? ` · 已用 ${j.elapsedSec}s` : '';
+    const stageStr = j.stage ? ` · ${j.stage}` : '';
+    metaEl.textContent = `${fmtBytes(j.sizeBytes)}${timeStr}${stageStr}`;
+  }
+  if (barEl) barEl.style.width = `${j.progress || 0}%`;
+}
+
+async function runSingleJob(j) {
+  const api = getApiBase();
+  const token = getToken();
+  if (!token) {
+    j.status = 'error';
+    j.error = '缺少 WM_TOKEN，请重新登录';
+    showGate('会话已失效，请重新输入 WM_TOKEN');
+    return;
+  }
+
+  j.status = 'uploading';
+  j.stage = '准备上传…';
+  j.progress = 0;
+  j.elapsedSec = 0;
+  renderList();
+
+  const startedAt = Date.now();
+  const tick = setInterval(() => {
+    j.elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+    if (j.status === 'processing') {
+      j.stage = j.tier === 'l3' ? '云端 GPU 扩散清洗中（首次需拉取模型约 1–2 分钟）…' : '云端 GPU 处理中…';
+    }
+    updateCardMeta(j);
+  }, 1000);
+
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const fd = new FormData();
+      fd.append('file', j.file, j.name);
+      const isScan = j.mode === 'scan_only';
+      if (!isScan) {
+        fd.append('tier', j.tier);
+        fd.append('strength', String(j.strength));
+        fd.append('auto_guard', j.autoGuard ? 'true' : 'false');
+        if (j.crf) fd.append('crf', j.crf);
+      }
+
+      const xhr = new XMLHttpRequest();
+      j.xhr = xhr;
+      xhr.open('POST', api + (isScan ? '/v1/scan' : '/v1/clean'));
+      xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+      xhr.timeout = 880000;
+      xhr.responseType = isScan ? 'text' : 'blob';
+
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable) {
+          const pct = Math.round((e.loaded / e.total) * 100);
+          j.progress = pct;
+          j.stage = pct >= 100 ? '上传完成，等待云端 GPU 推理…' : `上传中 ${pct}%`;
+          if (pct >= 100) j.status = 'processing';
+          updateCardMeta(j);
+        }
+      };
+
+      xhr.onload = async () => {
+        if (xhr.status === 401) {
+          localStorage.removeItem(LS_TOKEN);
+          showGate('令牌失效或已更改，请重新验证');
+          reject(new Error('HTTP 401 未授权'));
+          return;
+        }
+        if (xhr.status >= 400) {
+          let detail = `HTTP ${xhr.status}`;
+          try {
+            const raw = isScan ? xhr.responseText : await xhr.response.text();
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.detail) detail = parsed.detail;
+          } catch {}
+          reject(new Error(detail));
+          return;
+        }
+        if (isScan) {
+          resolve({ kind: 'scan', data: JSON.parse(xhr.responseText) });
+        } else {
+          resolve({
+            kind: 'clean',
+            blob: xhr.response,
+            outName: parseContentDispositionName(xhr.getResponseHeader('Content-Disposition'), defaultCleanName(j.name)),
+            metrics: {
+              tier: xhr.getResponseHeader('X-WM-Tier') || j.tier,
+              ssim: xhr.getResponseHeader('X-WM-SSIM') || '',
+              lpips: xhr.getResponseHeader('X-WM-LPIPS') || '',
+              psnr: xhr.getResponseHeader('X-WM-PSNR') || '',
+              flicker: xhr.getResponseHeader('X-WM-Flicker') || '',
+              gate: xhr.getResponseHeader('X-WM-Gate') || '',
+              gatePassed: (xhr.getResponseHeader('X-WM-Gate-Passed') || '').toLowerCase() === 'true',
+              riskBefore: xhr.getResponseHeader('X-WM-Meta-Risk-Before') || '',
+              riskAfter: xhr.getResponseHeader('X-WM-Meta-Risk-After') || '',
+              serverElapsed: xhr.getResponseHeader('X-WM-Elapsed') || '',
+            },
+          });
+        }
+      };
+      xhr.onerror = () => reject(new Error('网络或 CORS 请求失败'));
+      xhr.ontimeout = () => reject(new Error('云端处理超时（>880s），请减小视频片段重试'));
+      xhr.onabort = () => reject(new Error('__ABORTED__'));
+      xhr.send(fd);
+    });
+
+    j.xhr = null;
+    j.elapsedSec = result.metrics?.serverElapsed ? Number(result.metrics.serverElapsed) : Math.round((Date.now() - startedAt) / 1000);
+    j.status = 'done';
+    j.progress = 100;
+    if (result.kind === 'scan') {
+      j.scanData = result.data;
+    } else {
+      j.outBlob = result.blob;
+      j.outName = result.outName;
+      j.outUrl = URL.createObjectURL(result.blob);
+      if (j.kind === 'image') j.origUrl = URL.createObjectURL(j.file);
+      j.metrics = result.metrics;
+    }
+  } catch (err) {
+    j.xhr = null;
+    if (err.message === '__ABORTED__') return;
+    j.status = 'error';
+    j.error = err.message || '处理失败';
+  } finally {
+    clearInterval(tick);
+    renderList();
+  }
+}
+
+async function processQueue() {
+  if (queueBusy) return;
+  queueBusy = true;
+  try {
+    while (true) {
+      const next = jobs.find(j => j.status === 'queued');
+      if (!next) break;
+      await runSingleJob(next);
+    }
+  } finally {
+    queueBusy = false;
+  }
+}
+
+function enqueueFiles(fileList) {
+  if (!fileList || !fileList.length) return;
+  const sel = $('#tier-select').value;
+  const isScan = sel === 'scan_only';
+  const tier = isScan ? 'l1' : sel;
+  const mode = isScan ? 'scan_only' : 'clean';
+  const crf = $('#crf-input').value.trim();
+  const autoGuard = $('#guard-chk').checked;
+
+  for (const f of fileList) {
+    jobs.unshift({
+      id: 'job_' + (++seq),
+      file: f,
+      name: f.name || 'media',
+      kind: classifyKind(f.name || '', f.type),
+      sizeBytes: f.size,
+      tier,
+      mode,
+      strength: currentStrength,
+      crf,
+      autoGuard,
+      status: 'queued',
+      stage: '排队等待…',
+      progress: 0,
+      elapsedSec: null,
+      error: '',
+      outBlob: null,
+      outName: defaultCleanName(f.name || 'output'),
+      outUrl: null,
+      origUrl: null,
+      metrics: null,
+      scanData: null,
+      xhr: null,
+    });
+  }
+  renderList();
+  processQueue();
+}
+
+// 纯 JS STORE 模式 ZIP 打包（支持 UTF-8 文件名）
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+async function buildStoreZip(entries) {
+  const te = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const { name, blob } of entries) {
+    const data = new Uint8Array(await blob.arrayBuffer());
+    const nameBytes = te.encode(name);
+    const crc = crc32(data);
+
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    lh.set(nameBytes, 30);
+    localParts.push(lh, data);
+
+    const ch = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nameBytes, 46);
+    centralParts.push(ch);
+
+    offset += lh.length + data.length;
+  }
+
+  let cdSize = 0;
+  for (const p of centralParts) cdSize += p.length;
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  return new Blob([...localParts, ...centralParts, eocd], { type: 'application/zip' });
+}
+
+$('#strength-seg').addEventListener('click', e => {
+  const btn = e.target.closest('[data-s]');
+  if (!btn) return;
+  currentStrength = Number(btn.dataset.s);
+  document.querySelectorAll('#strength-seg button').forEach(b => b.classList.toggle('active', b === btn));
+});
+
+['dragenter', 'dragover'].forEach(ev => dropEl.addEventListener(ev, e => { e.preventDefault(); dropEl.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => dropEl.addEventListener(ev, e => { e.preventDefault(); dropEl.classList.remove('over'); }));
+dropEl.addEventListener('drop', e => enqueueFiles(e.dataTransfer.files));
+dropEl.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => { enqueueFiles(fileInput.files); fileInput.value = ''; });
+
+listEl.addEventListener('click', e => {
+  const rm = e.target.closest('[data-rm]');
+  if (!rm) return;
+  const idx = jobs.findIndex(j => j.id === rm.dataset.rm);
+  if (idx < 0) return;
+  const target = jobs[idx];
+  if (target.xhr) target.xhr.abort();
+  revokeJobUrls(target);
+  jobs.splice(idx, 1);
+  renderList();
+});
+
+btnZip.addEventListener('click', async () => {
+  const doneFiles = jobs.filter(j => j.status === 'done' && j.outBlob);
+  if (!doneFiles.length) return;
+  btnZip.disabled = true;
+  try {
+    const seen = new Map();
+    const entries = doneFiles.map(j => {
+      const cnt = (seen.get(j.outName) || 0) + 1;
+      seen.set(j.outName, cnt);
+      let arcName = j.outName;
+      if (cnt > 1) {
+        const dot = j.outName.lastIndexOf('.');
+        arcName = dot > 0 ? `${j.outName.slice(0, dot)} (${cnt})${j.outName.slice(dot)}` : `${j.outName} (${cnt})`;
+      }
+      return { name: arcName, blob: j.outBlob };
+    });
+    const zipBlob = await buildStoreZip(entries);
+    const url = URL.createObjectURL(zipBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'wm-cleaned-batch.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } finally {
+    renderList();
+  }
+});
+
+btnClear.addEventListener('click', () => {
+  const keep = [];
+  for (const j of jobs) {
+    if (j.status === 'done' || j.status === 'error') revokeJobUrls(j);
+    else keep.push(j);
+  }
+  jobs = keep;
+  renderList();
+});
+
+if (getToken()) {
+  showConsole();
+} else {
+  showGate();
+}
+</script>
+</body>
+</html>
