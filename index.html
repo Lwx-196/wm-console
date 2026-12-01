@@ -257,6 +257,114 @@ let currentStrength = 2;
 let jobs = [];
 let queueBusy = false;
 let seq = 0;
+let historyHydrated = false;
+
+const DB_NAME = 'wm_console_db';
+const DB_STORE = 'history';
+const MAX_HISTORY = 50;
+
+function openHistoryDB() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error('no indexedDB')); return; }
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(DB_STORE)) {
+        db.createObjectStore(DB_STORE, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function dbLoadAll() {
+  try {
+    const db = await openHistoryDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_STORE, 'readonly');
+      const req = tx.objectStore(DB_STORE).getAll();
+      req.onsuccess = () => resolve((req.result || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function dbSaveJob(j) {
+  try {
+    const db = await openHistoryDB();
+    const rec = {
+      id: j.id,
+      name: j.name,
+      kind: j.kind,
+      sizeBytes: j.sizeBytes,
+      tier: j.tier,
+      mode: j.mode,
+      strength: j.strength,
+      crf: j.crf,
+      autoGuard: j.autoGuard,
+      status: j.status,
+      elapsedSec: j.elapsedSec,
+      error: j.error || '',
+      outName: j.outName,
+      metrics: j.metrics || null,
+      scanData: j.scanData || null,
+      createdAt: j.createdAt || Date.now(),
+      outBlob: j.outBlob || null,
+      origBlob: (j.kind === 'image' && j.file) ? j.file : null,
+    };
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_STORE, 'readwrite');
+      const store = tx.objectStore(DB_STORE);
+      store.put(rec);
+      const getAllReq = store.getAll();
+      getAllReq.onsuccess = () => {
+        const all = (getAllReq.result || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        for (const extra of all.slice(MAX_HISTORY)) store.delete(extra.id);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch { /* ignore storage quota/private mode */ }
+}
+
+async function dbDeleteIds(ids) {
+  if (!ids || !ids.length) return;
+  try {
+    const db = await openHistoryDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_STORE, 'readwrite');
+      const store = tx.objectStore(DB_STORE);
+      for (const id of ids) store.delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch { /* ignore */ }
+}
+
+async function hydrateHistory() {
+  if (historyHydrated) return;
+  historyHydrated = true;
+  const saved = await dbLoadAll();
+  if (!saved.length) return;
+  const seen = new Set(jobs.map(j => j.id));
+  for (const r of saved) {
+    if (seen.has(r.id)) continue;
+    jobs.push({
+      ...r,
+      file: null,
+      stage: '',
+      progress: 100,
+      xhr: null,
+      outUrl: r.outBlob ? URL.createObjectURL(r.outBlob) : null,
+      origUrl: (r.kind === 'image' && r.origBlob) ? URL.createObjectURL(r.origBlob) : null,
+    });
+  }
+  jobs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  renderList();
+}
 
 const STATUS_MAP = {
   queued:     { label: '排队中', cls: 'run' },
@@ -324,6 +432,7 @@ function showGate(msg = '') {
 function showConsole() {
   gateView.classList.add('hidden');
   consoleView.classList.remove('hidden');
+  hydrateHistory();
   refreshHealth();
 }
 
@@ -532,7 +641,7 @@ async function runSingleJob(j) {
   const tick = setInterval(() => {
     j.elapsedSec = Math.round((Date.now() - startedAt) / 1000);
     if (j.status === 'processing') {
-      j.stage = j.tier === 'l3' ? '云端 GPU 扩散清洗中（首次需拉取模型约 1–2 分钟）…' : '云端 GPU 处理中…';
+      j.stage = j.tier === 'l3' ? '云端 GPU 扩散清洗中…' : '云端 GPU 处理中…';
     }
     updateCardMeta(j);
   }, 1000);
@@ -624,11 +733,13 @@ async function runSingleJob(j) {
       if (j.kind === 'image') j.origUrl = URL.createObjectURL(j.file);
       j.metrics = result.metrics;
     }
+    await dbSaveJob(j);
   } catch (err) {
     j.xhr = null;
     if (err.message === '__ABORTED__') return;
     j.status = 'error';
     j.error = err.message || '处理失败';
+    await dbSaveJob(j);
   } finally {
     clearInterval(tick);
     renderList();
@@ -660,7 +771,8 @@ function enqueueFiles(fileList) {
 
   for (const f of fileList) {
     jobs.unshift({
-      id: 'job_' + (++seq),
+      id: 'job_' + Date.now().toString(36) + '_' + (++seq),
+      createdAt: Date.now(),
       file: f,
       name: f.name || 'media',
       kind: classifyKind(f.name || '', f.type),
@@ -795,6 +907,7 @@ listEl.addEventListener('click', e => {
   if (target.xhr) target.xhr.abort();
   revokeJobUrls(target);
   jobs.splice(idx, 1);
+  dbDeleteIds([target.id]);
   renderList();
 });
 
@@ -830,12 +943,25 @@ btnZip.addEventListener('click', async () => {
 
 btnClear.addEventListener('click', () => {
   const keep = [];
+  const delIds = [];
   for (const j of jobs) {
-    if (j.status === 'done' || j.status === 'error') revokeJobUrls(j);
-    else keep.push(j);
+    if (j.status === 'done' || j.status === 'error') {
+      revokeJobUrls(j);
+      delIds.push(j.id);
+    } else {
+      keep.push(j);
+    }
   }
   jobs = keep;
+  dbDeleteIds(delIds);
   renderList();
+});
+
+window.addEventListener('beforeunload', e => {
+  if (jobs.some(j => j.status === 'uploading' || j.status === 'processing')) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
 });
 
 if (getToken()) {
